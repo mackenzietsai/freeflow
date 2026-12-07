@@ -2207,8 +2207,8 @@ struct RunLogView: View {
                 .frame(maxWidth: .infinity)
             } else {
                 ScrollView {
-                    VStack(spacing: 12) {
-                        ForEach(appState.pipelineHistory) { item in
+                    LazyVStack(spacing: 12) {
+                        ForEach(appState.pipelineHistory.prefix(200)) { item in
                             RunLogEntryView(item: item)
                         }
                     }
