@@ -435,6 +435,10 @@ struct SettingsView: View {
                 switch appState.selectedSettingsTab {
                 case .general, .none:
                     GeneralSettingsView()
+                case .dictionary:
+                    DictionarySettingsView()
+                case .insights:
+                    InsightsSettingsView()
                 case .prompts:
                     PromptsSettingsView()
                 case .macros:
@@ -522,6 +526,8 @@ struct GeneralSettingsView: View {
     @Environment(\.openURL) private var openURL
     @AppStorage("show_menu_bar_icon") private var showMenuBarIcon = true
     @AppStorage("overlay_display_id") private var overlayDisplayID = 0
+    @AppStorage("overlay_position") private var overlayPosition = OverlayPosition.bottom.rawValue
+    @AppStorage("always_show_floating_bar") private var alwaysShowFloatingBar = true
     @AppStorage("use_compact_overlay") private var useCompactOverlay = true
     @AppStorage(RecordingTimerPreference.storageKey) private var showRecordingTimer = RecordingTimerPreference.defaultEnabled
     @State private var screensVersion = 0
@@ -1184,21 +1190,49 @@ struct GeneralSettingsView: View {
     /// window" (NSScreen.main), which makes the pill follow focus across
     /// monitors — disorienting on multi-display setups.
     private var overlayDisplaySection: some View {
-        HStack {
-            Text("Show on")
-                .font(.system(size: 13))
-            Spacer()
-            Picker("", selection: $overlayDisplayID) {
-                Text("Active window (default)").tag(0)
-                Text("Primary display").tag(-1)
-                ForEach(connectedScreenEntries, id: \.tag) { entry in
-                    Text(entry.name).tag(entry.tag)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Show on")
+                    .font(.system(size: 13))
+                Spacer()
+                Picker("", selection: $overlayDisplayID) {
+                    Text("Active window (default)").tag(0)
+                    Text("Primary display").tag(-1)
+                    ForEach(connectedScreenEntries, id: \.tag) { entry in
+                        Text(entry.name).tag(entry.tag)
+                    }
+                }
+                .labelsHidden()
+                .accessibilityLabel("Show on")
+                .pickerStyle(.menu)
+                .frame(maxWidth: 240)
+            }
+
+            HStack {
+                Text("Overlay position")
+                    .font(.system(size: 13))
+                Spacer()
+                Picker("", selection: $overlayPosition) {
+                    Text("Bottom (Floating)").tag(OverlayPosition.bottom.rawValue)
+                    Text("Top (Floating)").tag(OverlayPosition.top.rawValue)
+                    Text("Top Edge / Notch").tag(OverlayPosition.topEdge.rawValue)
+                }
+                .labelsHidden()
+                .accessibilityLabel("Overlay position")
+                .pickerStyle(.menu)
+                .frame(maxWidth: 240)
+                .onChange(of: overlayPosition) { _ in
+                    appState.overlayManager.refreshIdleOverlayVisibility()
                 }
             }
-            .labelsHidden()
-            .accessibilityLabel("Show on")
-            .pickerStyle(.menu)
-            .frame(maxWidth: 240)
+
+            if overlayPosition != OverlayPosition.topEdge.rawValue {
+                Toggle("Always show floating bar", isOn: $alwaysShowFloatingBar)
+                    .font(.system(size: 13))
+                    .onChange(of: alwaysShowFloatingBar) { _ in
+                        appState.overlayManager.refreshIdleOverlayVisibility()
+                    }
+            }
         }
         // Re-query NSScreen.screens whenever the display arrangement
         // changes so newly-attached monitors appear in the menu without
@@ -2948,5 +2982,365 @@ struct VoiceMacroEditorView: View {
                 payload = m.payload
             }
         }
+    }
+}
+
+
+// MARK: - Dictionary Settings View
+
+private struct DictionarySettingsView: View {
+    @EnvironmentObject var appState: AppState
+    @State private var newWord: String = ""
+    @State private var isBulkEditing = false
+    @State private var bulkText: String = ""
+
+    private var words: [String] {
+        appState.customVocabulary
+            .components(separatedBy: CharacterSet(charactersIn: ",\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Dictionary")
+                        .font(.headline)
+                    Text("Add your own names, jargon, and mixed-language terms so dictation preserves them directly without needing replacement rules.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(isBulkEditing ? "Done" : "Bulk Edit") {
+                    if isBulkEditing {
+                        saveWords(
+                            bulkText
+                                .components(separatedBy: CharacterSet(charactersIn: ",\n"))
+                                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                .filter { !$0.isEmpty }
+                        )
+                        isBulkEditing = false
+                    } else {
+                        bulkText = words.joined(separator: "\n")
+                        isBulkEditing = true
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 14)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 8) {
+                    TextField("Add a word or phrase (e.g., Antigravity, Hindsight, Praxis OS)...", text: $newWord)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            addWord()
+                        }
+                    Button("Add") {
+                        addWord()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if isBulkEditing {
+                    Text("One word or phrase per line (or comma-separated):")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextEditor(text: $bulkText)
+                        .font(.system(size: 13))
+                        .padding(6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(Color(nsColor: .textBackgroundColor))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+                        )
+                } else if words.isEmpty {
+                    VStack(spacing: 8) {
+                        Spacer()
+                        Image(systemName: "character.book.closed")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.tertiary)
+                        Text("Your Dictionary is empty")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Text("Add words above that you use often so FreeFlow recognizes them accurately.")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], alignment: .leading, spacing: 8) {
+                            ForEach(words, id: \.self) { word in
+                                HStack(spacing: 6) {
+                                    Text(word)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 2)
+                                    Button {
+                                        removeWord(word)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(Color.primary.opacity(0.06))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+                                )
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .padding(24)
+        }
+    }
+
+    private func addWord() {
+        let trimmed = newWord.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var current = words
+        if !current.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            current.append(trimmed)
+            saveWords(current)
+        }
+        newWord = ""
+    }
+
+    private func removeWord(_ word: String) {
+        let updated = words.filter { $0 != word }
+        saveWords(updated)
+    }
+
+    private func saveWords(_ list: [String]) {
+        appState.customVocabulary = list.joined(separator: "\n")
+    }
+}
+
+// MARK: - Insights ("Your Voice") View
+
+private struct InsightsSettingsView: View {
+    @EnvironmentObject var appState: AppState
+
+    private var stats: VoiceInsightsStats {
+        VoiceInsightsStats(items: appState.pipelineHistory)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Insights")
+                        .font(.headline)
+                    Text("Your Voice — local dictation metrics computed from your on-device history.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 14)
+
+            Divider()
+
+            if appState.pipelineHistory.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.tertiary)
+                    Text("No dictation data yet")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text("Dictate a few sentences to see Your Voice stats, language mix, and top apps.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                            InsightStatCard(title: "Total Words / Units", value: "\(stats.totalUnits)", subtitle: "Across \(stats.sessionCount) sessions")
+                            InsightStatCard(title: "Active Days", value: "\(stats.activeDays)", subtitle: "Today: \(stats.todayUnits) units")
+                            InsightStatCard(title: "Avg Length", value: "\(stats.averageUnitsPerSession)", subtitle: "Units per dictation")
+                            InsightStatCard(title: "Dictionary Terms", value: "\(dictionaryCount)", subtitle: "Saved in your Dictionary")
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Your Voice — Language Mix")
+                                .font(.subheadline.weight(.semibold))
+                            HStack(spacing: 12) {
+                                Text("中文 \(stats.cjkPercent)%")
+                                    .font(.caption.weight(.medium))
+                                GeometryReader { geo in
+                                    HStack(spacing: 2) {
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .fill(Color.accentColor)
+                                            .frame(width: max(4, geo.size.width * CGFloat(stats.cjkPercent) / 100.0))
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .fill(Color.primary.opacity(0.25))
+                                    }
+                                }
+                                .frame(height: 10)
+                                Text("English \(100 - stats.cjkPercent)%")
+                                    .font(.caption.weight(.medium))
+                            }
+                        }
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+
+                        if !stats.topApps.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Top Apps")
+                                    .font(.subheadline.weight(.semibold))
+                                ForEach(stats.topApps, id: \.name) { entry in
+                                    HStack {
+                                        Text(entry.name)
+                                            .font(.system(size: 13))
+                                        Spacer()
+                                        Text("\(entry.count) runs")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                            }
+                            .padding(14)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+                        }
+                    }
+                    .padding(24)
+                }
+            }
+        }
+    }
+
+    private var dictionaryCount: Int {
+        appState.customVocabulary
+            .components(separatedBy: CharacterSet(charactersIn: ",\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .count
+    }
+}
+
+private struct InsightStatCard: View {
+    let title: String
+    let value: String
+    let subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 22, weight: .semibold, design: .rounded))
+            Text(subtitle)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+    }
+}
+
+private struct VoiceInsightsStats {
+    let sessionCount: Int
+    let totalUnits: Int
+    let todayUnits: Int
+    let activeDays: Int
+    let averageUnitsPerSession: Int
+    let cjkPercent: Int
+    let topApps: [(name: String, count: Int)]
+
+    init(items: [PipelineHistoryItem]) {
+        sessionCount = items.count
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        var sumUnits = 0
+        var todaySum = 0
+        var days = Set<Date>()
+        var cjkCount = 0
+        var latinCount = 0
+        var appCounts: [String: Int] = [:]
+
+        for item in items {
+            let text = item.postProcessedTranscript.isEmpty ? item.rawTranscript : item.postProcessedTranscript
+            let units = Self.countSpeechUnits(text)
+            sumUnits += units
+            let day = cal.startOfDay(for: item.timestamp)
+            days.insert(day)
+            if day == today {
+                todaySum += units
+            }
+            for scalar in text.unicodeScalars {
+                if (0x4E00...0x9FFF).contains(scalar.value) {
+                    cjkCount += 1
+                } else if CharacterSet.letters.contains(scalar) {
+                    latinCount += 1
+                }
+            }
+            if let app = item.contextAppName, !app.isEmpty {
+                appCounts[app, default: 0] += 1
+            }
+        }
+
+        totalUnits = sumUnits
+        todayUnits = todaySum
+        activeDays = days.count
+        averageUnitsPerSession = items.isEmpty ? 0 : sumUnits / items.count
+        // Weight Latin letters roughly 4.5 chars per word vs 1 CJK char per unit
+        let weightedLatin = Double(latinCount) / 4.5
+        let totalWeight = Double(cjkCount) + weightedLatin
+        cjkPercent = totalWeight > 0 ? Int((Double(cjkCount) / totalWeight * 100.0).rounded()) : 0
+        topApps = appCounts
+            .sorted { $0.value > $1.value }
+            .prefix(5)
+            .map { (name: $0.key, count: $0.value) }
+    }
+
+    private static func countSpeechUnits(_ text: String) -> Int {
+        var cjk = 0
+        var inWord = false
+        var latinWords = 0
+        for scalar in text.unicodeScalars {
+            if (0x4E00...0x9FFF).contains(scalar.value) {
+                cjk += 1
+                inWord = false
+            } else if CharacterSet.alphanumerics.contains(scalar) {
+                if !inWord {
+                    latinWords += 1
+                    inWord = true
+                }
+            } else {
+                inWord = false
+            }
+        }
+        return cjk + latinWords
     }
 }

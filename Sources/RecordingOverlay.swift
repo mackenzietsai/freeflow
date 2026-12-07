@@ -16,11 +16,18 @@ final class RecordingOverlayState: ObservableObject {
 }
 
 enum OverlayPhase {
+    case idle
     case initializing
     case recording
     case transcribing
     case feedback
     case updateAvailable
+}
+
+enum OverlayPosition: String {
+    case bottom
+    case top
+    case topEdge
 }
 
 // MARK: - NSScreen Helpers
@@ -82,7 +89,22 @@ final class RecordingOverlayManager {
     private var pointerFollowTimer: Timer?
 
     var onStopButtonPressed: (() -> Void)?
+    var onCancelButtonPressed: (() -> Void)?
+    var onIdlePillPressed: (() -> Void)?
     var onUpdateOverlayPressed: (() -> Void)?
+
+    private var overlayPosition: OverlayPosition {
+        let raw = UserDefaults.standard.string(forKey: "overlay_position") ?? OverlayPosition.bottom.rawValue
+        return OverlayPosition(rawValue: raw) ?? .bottom
+    }
+
+    private var alwaysShowFloatingBar: Bool {
+        (UserDefaults.standard.object(forKey: "always_show_floating_bar") as? Bool) ?? true
+    }
+
+    private var isFloatingStyle: Bool {
+        overlayPosition != .topEdge
+    }
 
     /// The screen the overlay should drop down on. The user picks one of
     /// three modes in Settings, stored in UserDefaults under
@@ -132,8 +154,28 @@ final class RecordingOverlayManager {
     }
 
     private var overlayAcceptsMouseEvents: Bool {
-        (overlayState.phase == .recording && overlayState.recordingTriggerMode == .toggle)
+        overlayState.phase == .idle
+            || (overlayState.phase == .recording && overlayState.recordingTriggerMode == .toggle)
             || overlayState.phase == .updateAvailable
+    }
+
+    func refreshIdleOverlayVisibility() {
+        DispatchQueue.main.async {
+            if self.alwaysShowFloatingBar && self.isFloatingStyle {
+                if self.overlayWindow == nil || self.overlayState.phase == .idle {
+                    self.overlayState.phase = .idle
+                    self.showOverlayPanel(animatedResize: false)
+                }
+            } else if self.overlayState.phase == .idle, let panel = self.overlayWindow {
+                self.pointerFollowTimer?.invalidate()
+                self.pointerFollowTimer = nil
+                self.lastTargetScreenID = nil
+                panel.orderOut(nil)
+                panel.contentView = nil
+                panel.close()
+                self.overlayWindow = nil
+            }
+        }
     }
 
     func showInitializing(mode: RecordingTriggerMode = .hold, isCommandMode: Bool = false) {
@@ -271,6 +313,7 @@ final class RecordingOverlayManager {
         let frame = overlayFrame
 
         if let panel = overlayWindow {
+            panel.hasShadow = isFloatingStyle
             panel.ignoresMouseEvents = !overlayAcceptsMouseEvents
             panel.contentView = makeOverlayContent(frame: frame)
             resize(panel: panel, to: frame, animated: animatedResize)
@@ -281,22 +324,32 @@ final class RecordingOverlayManager {
         }
 
         let panel = makeOverlayPanel(width: frame.width, height: frame.height)
-        panel.hasShadow = false
+        panel.hasShadow = isFloatingStyle
         panel.ignoresMouseEvents = !overlayAcceptsMouseEvents
         panel.contentView = makeOverlayContent(frame: frame)
 
         guard let screen = currentScreen else { return }
         NSLog("[FreeFlow] showOverlayPanel screen=%@ mouse=%@", screen.localizedName, NSStringFromPoint(NSEvent.mouseLocation))
 
-        let hiddenFrame = NSRect(x: frame.origin.x, y: screen.frame.maxY, width: frame.width, height: frame.height)
-        panel.setFrame(hiddenFrame, display: true)
-        panel.alphaValue = 1
-        panel.orderFrontRegardless()
+        if isFloatingStyle {
+            panel.setFrame(frame, display: true)
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                panel.animator().alphaValue = 1
+            }
+        } else {
+            let hiddenFrame = NSRect(x: frame.origin.x, y: screen.frame.maxY, width: frame.width, height: frame.height)
+            panel.setFrame(hiddenFrame, display: true)
+            panel.alphaValue = 1
+            panel.orderFrontRegardless()
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.34, 1.56, 0.64, 1.0)
-            panel.animator().setFrame(frame, display: true)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.34, 1.56, 0.64, 1.0)
+                panel.animator().setFrame(frame, display: true)
+            }
         }
 
         overlayWindow = panel
@@ -337,6 +390,37 @@ final class RecordingOverlayManager {
     }
 
     private func makeOverlayContent(frame: NSRect) -> NSView {
+        if isFloatingStyle {
+            let rootView = FloatingPillOverlayView(
+                state: overlayState,
+                onIdlePressed: { [weak self] in
+                    self?.onIdlePillPressed?()
+                },
+                onCancelPressed: { [weak self] in
+                    self?.onCancelButtonPressed?()
+                },
+                onStopButtonPressed: { [weak self] in
+                    self?.onStopButtonPressed?()
+                },
+                onUpdateOverlayPressed: { [weak self] in
+                    self?.onUpdateOverlayPressed?()
+                }
+            )
+            let pillShape = Capsule()
+            let cornerFill = Color(red: 0.05, green: 0.05, blue: 0.06).opacity(overlayState.phase == .idle ? 0.88 : 0.95)
+            let borderOpacity = overlayState.phase == .idle ? 0.22 : 0.16
+            let shaped = rootView
+                .frame(width: frame.width, height: frame.height)
+                .background(cornerFill)
+                .clipShape(pillShape)
+                .overlay(pillShape.stroke(Color.white.opacity(borderOpacity), lineWidth: 1))
+
+            let hosting = NSHostingView(rootView: shaped)
+            hosting.frame = NSRect(x: 0, y: 0, width: frame.width, height: frame.height)
+            hosting.autoresizingMask = [.width, .height]
+            return hosting
+        }
+
         if useWingedLayout {
             // Winged layout: notch x-range stays solid black so the cutout masks it.
             let rootView = WingedRecordingView(
@@ -393,10 +477,12 @@ final class RecordingOverlayManager {
     /// + use_compact_overlay on). updateAvailable and error toasts still use
     /// the drop-down pill.
     private var useWingedLayout: Bool {
-        guard screenHasNotch else { return false }
+        guard !isFloatingStyle, screenHasNotch else { return false }
         let useCompact = (UserDefaults.standard.object(forKey: "use_compact_overlay") as? Bool) ?? true
         guard useCompact else { return false }
         switch overlayState.phase {
+        case .idle:
+            return false
         case .recording, .initializing, .transcribing:
             return true
         case .feedback:
@@ -414,6 +500,17 @@ final class RecordingOverlayManager {
 
     private var overlayFrame: NSRect {
         guard let screen = targetScreen else { return .zero }
+
+        if isFloatingStyle {
+            let width = floatingOverlayWidth
+            let height: CGFloat = overlayState.phase == .idle ? 10 : 40
+            let visible = screen.visibleFrame
+            let x = visible.midX - width / 2
+            let y: CGFloat = overlayPosition == .top
+                ? visible.maxY - height - 14
+                : visible.minY + 14
+            return NSRect(x: x, y: y, width: width, height: height)
+        }
 
         if useWingedLayout {
             // Anchor to the screen's auxiliary-area boundaries of the notch;
@@ -446,6 +543,25 @@ final class RecordingOverlayManager {
         let x = screen.frame.midX - width / 2
         let y = screen.frame.maxY - height
         return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    private var floatingOverlayWidth: CGFloat {
+        switch overlayState.phase {
+        case .idle:
+            return 48
+        case .initializing:
+            return 104
+        case .transcribing:
+            return 112
+        case .recording:
+            return overlayState.showsRecordingTimer ? 196 : 148
+        case .feedback:
+            guard let msg = overlayState.errorMessage, !msg.isEmpty else { return 112 }
+            let estimated = CGFloat(msg.count) * 7.0 + 64
+            return min(420, max(180, estimated))
+        case .updateAvailable:
+            return 200
+        }
     }
 
     private var overlayWidth: CGFloat {
@@ -505,13 +621,22 @@ final class RecordingOverlayManager {
     }
 
     private func dismissAll() {
-        pointerFollowTimer?.invalidate()
-        pointerFollowTimer = nil
-        lastTargetScreenID = nil
         lockedOverlayWidth = nil
         overlayState.recordingStartedAt = nil
         overlayState.isCommandMode = false
         overlayState.updateVersion = ""
+        overlayState.errorMessage = nil
+        overlayState.toastID = nil
+
+        if alwaysShowFloatingBar && isFloatingStyle {
+            overlayState.phase = .idle
+            showOverlayPanel(animatedResize: true)
+            return
+        }
+
+        pointerFollowTimer?.invalidate()
+        pointerFollowTimer = nil
+        lastTargetScreenID = nil
         if let panel = overlayWindow {
             panel.orderOut(nil)
             // orderOut alone leaves the panel retained in NSApp.windows with its
@@ -1166,5 +1291,116 @@ struct UpdateAvailableOverlayView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .buttonStyle(.plain)
+    }
+}
+
+
+// MARK: - Wispr-Style Floating Pill Overlay
+
+private struct FloatingPillOverlayView: View {
+    @ObservedObject var state: RecordingOverlayState
+    let onIdlePressed: () -> Void
+    let onCancelPressed: () -> Void
+    let onStopButtonPressed: () -> Void
+    let onUpdateOverlayPressed: () -> Void
+
+    @State private var isHoveringIdle = false
+    @State private var isHoveringCancel = false
+    @State private var isHoveringConfirm = false
+
+    private var showsLiveRecordingContent: Bool {
+        state.phase == .recording
+    }
+
+    private var showsActionButtons: Bool {
+        showsLiveRecordingContent && state.recordingTriggerMode == .toggle
+    }
+
+    var body: some View {
+        Group {
+            switch state.phase {
+            case .idle:
+                Button(action: onIdlePressed) {
+                    Color.white.opacity(isHoveringIdle ? 0.14 : 0.01)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isHoveringIdle = hovering
+                    }
+                }
+                .help("Click to dictate")
+
+            case .feedback:
+                if let message = state.errorMessage {
+                    ErrorOverlayView(message: message)
+                        .padding(.horizontal, 14)
+                } else {
+                    FailureIndicatorView()
+                }
+
+            case .updateAvailable:
+                UpdateAvailableOverlayView(onPress: onUpdateOverlayPressed)
+
+            case .initializing:
+                HStack(spacing: 8) {
+                    InitializingDotsView()
+                }
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            case .transcribing:
+                HStack(spacing: 8) {
+                    ProcessingIndicatorView()
+                }
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            case .recording:
+                HStack(spacing: 10) {
+                    if showsActionButtons {
+                        Button(action: onCancelPressed) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(
+                                    Circle().fill(Color(white: isHoveringCancel ? 0.36 : 0.26))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { isHoveringCancel = $0 }
+                        .help("Cancel")
+                    }
+
+                    HStack(spacing: 8) {
+                        WaveformView(audioLevel: state.audioLevel, showsActivityPulse: true)
+                        if state.showsRecordingTimer, let start = state.recordingStartedAt {
+                            RecordingElapsedTimeView(start: start)
+                                .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+
+                    if showsActionButtons {
+                        Button(action: onStopButtonPressed) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.black)
+                                .frame(width: 24, height: 24)
+                                .background(
+                                    Circle().fill(Color.white.opacity(isHoveringConfirm ? 0.88 : 1.0))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { isHoveringConfirm = $0 }
+                        .help("Finish and paste")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
     }
 }

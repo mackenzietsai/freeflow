@@ -22,6 +22,8 @@ struct PrecomputedMacro {
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general
+    case dictionary
+    case insights
     case prompts
     case macros
     case runLog
@@ -38,6 +40,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: return "General"
+        case .dictionary: return "Dictionary"
+        case .insights: return "Insights"
         case .prompts: return "Prompts"
         case .macros: return "Voice Macros"
         case .runLog: return "Run Log"
@@ -48,6 +52,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .general: return "gearshape"
+        case .dictionary: return "character.book.closed"
+        case .insights: return "chart.bar.xaxis"
         case .prompts: return "text.bubble"
         case .macros: return "music.mic"
         case .runLog: return "clock.arrow.circlepath"
@@ -896,11 +902,23 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self?.handleOverlayStopButtonPressed()
             }
         }
+        overlayManager.onCancelButtonPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.cancelToggleShortcutSession()
+            }
+        }
+        overlayManager.onIdlePillPressed = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, !self.isRecording, !self.isTranscribing else { return }
+                self.startRecording(triggerMode: .toggle, cleanupOrigin: .menu)
+            }
+        }
         overlayManager.onUpdateOverlayPressed = { [weak self] in
             DispatchQueue.main.async {
                 self?.handleUpdateOverlayPressed()
             }
         }
+        overlayManager.refreshIdleOverlayVisibility()
 
         // Clear any stale recording flag left over from an unclean exit.
         AppState.writeRecordingStateFlag(false)
