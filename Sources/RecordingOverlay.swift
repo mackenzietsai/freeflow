@@ -86,9 +86,9 @@ final class RecordingOverlayManager {
     /// three modes in Settings, stored in UserDefaults under
     /// `overlay_display_id`:
     ///
-    /// - `0` (default) — Active window: follows focus across monitors via
-    ///   NSScreen.main. Default for backward compatibility — the original
-    ///   behavior on a single-display setup is unchanged.
+    /// - `0` (default) — Active window / pointer: follows the screen
+    ///   containing the mouse pointer (fixing NSScreen.main returning nil/primary
+    ///   for background menu-bar apps).
     /// - `-1` — Primary display: always NSScreen.screens.first (the display
     ///   designated as primary in System Settings → Displays).
     /// - any positive integer — specific NSScreen displayID. Falls back to
@@ -97,6 +97,10 @@ final class RecordingOverlayManager {
         let savedID = UserDefaults.standard.integer(forKey: "overlay_display_id")
         switch savedID {
         case 0:
+            let mouseLocation = NSEvent.mouseLocation
+            if let pointerScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) {
+                return pointerScreen
+            }
             return NSScreen.main ?? NSScreen.screens.first
         case -1:
             return NSScreen.screens.first ?? NSScreen.main
