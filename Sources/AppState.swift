@@ -25,7 +25,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case dictionary
     case insights
     case prompts
-    case macros
     case runLog
     case debug
 
@@ -43,7 +42,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .dictionary: return "Dictionary"
         case .insights: return "Insights"
         case .prompts: return "Prompts"
-        case .macros: return "Voice Macros"
         case .runLog: return "Run Log"
         case .debug: return "Debug"
         }
@@ -55,7 +53,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .dictionary: return "character.book.closed"
         case .insights: return "chart.bar.xaxis"
         case .prompts: return "text.bubble"
-        case .macros: return "music.mic"
         case .runLog: return "clock.arrow.circlepath"
         case .debug: return "wrench.and.screwdriver"
         }

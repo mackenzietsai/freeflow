@@ -441,8 +441,6 @@ struct SettingsView: View {
                     InsightsSettingsView()
                 case .prompts:
                     PromptsSettingsView()
-                case .macros:
-                    VoiceMacrosSettingsView()
                 case .runLog:
                     RunLogView()
                 case .debug:
@@ -2986,11 +2984,21 @@ struct VoiceMacroEditorView: View {
 }
 
 
-// MARK: - Dictionary Settings View
+// MARK: - Dictionary Settings View (Unified Words + Replacements/Macros)
 
 private struct DictionarySettingsView: View {
+    private enum FilterMode: String, CaseIterable {
+        case all = "All"
+        case words = "Words"
+        case replacements = "Replacements"
+    }
+
     @EnvironmentObject var appState: AppState
+    @State private var filterMode: FilterMode = .all
+    @State private var searchText: String = ""
+    @State private var isReplacementMode = false
     @State private var newWord: String = ""
+    @State private var replacementText: String = ""
     @State private var isBulkEditing = false
     @State private var bulkText: String = ""
 
@@ -3001,18 +3009,32 @@ private struct DictionarySettingsView: View {
             .filter { !$0.isEmpty }
     }
 
+    private var filteredWords: [String] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return words }
+        return words.filter { $0.localizedCaseInsensitiveContains(q) }
+    }
+
+    private var filteredMacros: [VoiceMacro] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return appState.voiceMacros }
+        return appState.voiceMacros.filter {
+            $0.command.localizedCaseInsensitiveContains(q) || $0.payload.localizedCaseInsensitiveContains(q)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Dictionary")
                         .font(.headline)
-                    Text("Add your own names, jargon, and mixed-language terms so dictation preserves them directly without needing replacement rules.")
+                    Text("Shared across all devices via your local router: standalone words (\(words.count)) and replacement rules (\(appState.voiceMacros.count)).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(isBulkEditing ? "Done" : "Bulk Edit") {
+                Button(isBulkEditing ? "Done" : "Bulk Edit Words") {
                     if isBulkEditing {
                         saveWords(
                             bulkText
@@ -3034,22 +3056,62 @@ private struct DictionarySettingsView: View {
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 8) {
-                    TextField("Add a word or phrase (e.g., Antigravity, Hindsight, Praxis OS)...", text: $newWord)
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Picker("", selection: $isReplacementMode) {
+                            Text("Word").tag(false)
+                            Text("Replace -> With").tag(true)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 190)
+
+                        TextField(
+                            isReplacementMode ? "Spoken / wrong phrase..." : "Add a word or phrase (e.g., Antigravity, Praxis OS)...",
+                            text: $newWord
+                        )
                         .textFieldStyle(.roundedBorder)
                         .onSubmit {
-                            addWord()
+                            if !isReplacementMode { addEntry() }
                         }
-                    Button("Add") {
-                        addWord()
+
+                        if isReplacementMode {
+                            Image(systemName: "arrow.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField("Replace with...", text: $replacementText)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit { addEntry() }
+                        }
+
+                        Button("Add") {
+                            addEntry()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(
+                            newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || (isReplacementMode && replacementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        )
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    HStack(spacing: 10) {
+                        Picker("", selection: $filterMode) {
+                            ForEach(FilterMode.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 240)
+
+                        TextField("Search dictionary & replacements...", text: $searchText)
+                            .textFieldStyle(.roundedBorder)
+                    }
                 }
 
                 if isBulkEditing {
-                    Text("One word or phrase per line (or comma-separated):")
+                    Text("One standalone word or phrase per line (or comma-separated):")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     TextEditor(text: $bulkText)
@@ -3063,49 +3125,85 @@ private struct DictionarySettingsView: View {
                             RoundedRectangle(cornerRadius: 8)
                                 .stroke(Color.primary.opacity(0.12), lineWidth: 1)
                         )
-                } else if words.isEmpty {
+                } else if filteredWords.isEmpty && filteredMacros.isEmpty {
                     VStack(spacing: 8) {
                         Spacer()
                         Image(systemName: "character.book.closed")
                             .font(.system(size: 28))
                             .foregroundStyle(.tertiary)
-                        Text("Your Dictionary is empty")
+                        Text(searchText.isEmpty ? "Your Dictionary is empty" : "No matching entries")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
-                        Text("Add words above that you use often so FreeFlow recognizes them accurately.")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
                         Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], alignment: .leading, spacing: 8) {
-                            ForEach(words, id: \.self) { word in
-                                HStack(spacing: 6) {
-                                    Text(word)
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 2)
-                                    Button {
-                                        removeWord(word)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 9.5, weight: .bold))
-                                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 18) {
+                            if (filterMode == .all || filterMode == .words) && !filteredWords.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Words (\(filteredWords.count))")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], alignment: .leading, spacing: 8) {
+                                        ForEach(filteredWords, id: \.self) { word in
+                                            HStack(spacing: 6) {
+                                                Text(word)
+                                                    .font(.system(size: 12.5, weight: .medium))
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 2)
+                                                Button {
+                                                    removeWord(word)
+                                                } label: {
+                                                    Image(systemName: "xmark")
+                                                        .font(.system(size: 9.5, weight: .bold))
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+                                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 1))
+                                        }
                                     }
-                                    .buttonStyle(.plain)
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .fill(Color.primary.opacity(0.06))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .stroke(Color.primary.opacity(0.1), lineWidth: 1)
-                                )
+                            }
+
+                            if (filterMode == .all || filterMode == .replacements) && !filteredMacros.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Replacements & Snippets (\(filteredMacros.count))")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    LazyVStack(spacing: 6) {
+                                        ForEach(filteredMacros.prefix(300)) { macro in
+                                            HStack(spacing: 10) {
+                                                Text(macro.command)
+                                                    .font(.system(size: 12.5))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                Image(systemName: "arrow.right")
+                                                    .font(.system(size: 10))
+                                                    .foregroundStyle(.tertiary)
+                                                Text(macro.payload)
+                                                    .font(.system(size: 12.5, weight: .medium))
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                Button {
+                                                    removeMacro(macro)
+                                                } label: {
+                                                    Image(systemName: "xmark")
+                                                        .font(.system(size: 9.5, weight: .bold))
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+                                        }
+                                    }
+                                }
                             }
                         }
                         .padding(.vertical, 4)
@@ -3116,20 +3214,34 @@ private struct DictionarySettingsView: View {
         }
     }
 
-    private func addWord() {
+    private func addEntry() {
         let trimmed = newWord.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var current = words
-        if !current.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            current.append(trimmed)
-            saveWords(current)
+        if isReplacementMode {
+            let target = replacementText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !target.isEmpty else { return }
+            if let idx = appState.voiceMacros.firstIndex(where: { $0.command.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                appState.voiceMacros[idx] = VoiceMacro(id: appState.voiceMacros[idx].id, command: trimmed, payload: target)
+            } else {
+                appState.voiceMacros.insert(VoiceMacro(id: UUID(), command: trimmed, payload: target), at: 0)
+            }
+            replacementText = ""
+        } else {
+            var current = words
+            if !current.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                current.insert(trimmed, at: 0)
+                saveWords(current)
+            }
         }
         newWord = ""
     }
 
     private func removeWord(_ word: String) {
-        let updated = words.filter { $0 != word }
-        saveWords(updated)
+        saveWords(words.filter { $0 != word })
+    }
+
+    private func removeMacro(_ macro: VoiceMacro) {
+        appState.voiceMacros.removeAll { $0.id == macro.id }
     }
 
     private func saveWords(_ list: [String]) {
