@@ -3141,10 +3141,7 @@ private struct DictionarySettingsView: View {
 
 private struct InsightsSettingsView: View {
     @EnvironmentObject var appState: AppState
-
-    private var stats: VoiceInsightsStats {
-        VoiceInsightsStats(items: appState.pipelineHistory)
-    }
+    @State private var stats: VoiceInsightsStats?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -3179,7 +3176,7 @@ private struct InsightsSettingsView: View {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            } else if let stats {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
@@ -3234,7 +3231,21 @@ private struct InsightsSettingsView: View {
                     }
                     .padding(24)
                 }
+            } else {
+                VStack {
+                    Spacer()
+                    ProgressView("Computing insights...")
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+        .task(id: appState.pipelineHistory.count) {
+            let snapshot = appState.pipelineHistory
+            let computed = await Task.detached(priority: .userInitiated) {
+                VoiceInsightsStats(items: snapshot)
+            }.value
+            stats = computed
         }
     }
 
