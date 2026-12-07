@@ -78,6 +78,8 @@ final class RecordingOverlayManager {
     private var overlayWindow: NSPanel?
     private let overlayState = RecordingOverlayState()
     private var lockedOverlayWidth: CGFloat?
+    private var lastTargetScreenID: CGDirectDisplayID?
+    private var pointerFollowTimer: Timer?
 
     var onStopButtonPressed: (() -> Void)?
     var onUpdateOverlayPressed: (() -> Void)?
@@ -264,6 +266,8 @@ final class RecordingOverlayManager {
     }
 
     private func showOverlayPanel(animatedResize: Bool) {
+        let currentScreen = targetScreen
+        lastTargetScreenID = currentScreen?.displayID
         let frame = overlayFrame
 
         if let panel = overlayWindow {
@@ -272,6 +276,7 @@ final class RecordingOverlayManager {
             resize(panel: panel, to: frame, animated: animatedResize)
             panel.alphaValue = 1
             panel.orderFrontRegardless()
+            startPointerFollowTimerIfNeeded()
             return
         }
 
@@ -280,7 +285,8 @@ final class RecordingOverlayManager {
         panel.ignoresMouseEvents = !overlayAcceptsMouseEvents
         panel.contentView = makeOverlayContent(frame: frame)
 
-        guard let screen = targetScreen else { return }
+        guard let screen = currentScreen else { return }
+        NSLog("[FreeFlow] showOverlayPanel screen=%@ mouse=%@", screen.localizedName, NSStringFromPoint(NSEvent.mouseLocation))
 
         let hiddenFrame = NSRect(x: frame.origin.x, y: screen.frame.maxY, width: frame.width, height: frame.height)
         panel.setFrame(hiddenFrame, display: true)
@@ -294,6 +300,26 @@ final class RecordingOverlayManager {
         }
 
         overlayWindow = panel
+        startPointerFollowTimerIfNeeded()
+    }
+
+    private func startPointerFollowTimerIfNeeded() {
+        guard UserDefaults.standard.integer(forKey: "overlay_display_id") == 0 else {
+            pointerFollowTimer?.invalidate()
+            pointerFollowTimer = nil
+            return
+        }
+        guard pointerFollowTimer == nil else { return }
+        pointerFollowTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+            guard let self, self.overlayWindow != nil else { return }
+            guard UserDefaults.standard.integer(forKey: "overlay_display_id") == 0 else { return }
+            guard let screen = self.targetScreen, let currentID = screen.displayID else { return }
+            if currentID != self.lastTargetScreenID {
+                self.lastTargetScreenID = currentID
+                NSLog("[FreeFlow] pointer moved to screen=%@ mouse=%@", screen.localizedName, NSStringFromPoint(NSEvent.mouseLocation))
+                self.updateOverlayLayout(animated: false)
+            }
+        }
     }
 
     private func updateOverlayLayout(animated: Bool) {
@@ -479,6 +505,9 @@ final class RecordingOverlayManager {
     }
 
     private func dismissAll() {
+        pointerFollowTimer?.invalidate()
+        pointerFollowTimer = nil
+        lastTargetScreenID = nil
         lockedOverlayWidth = nil
         overlayState.recordingStartedAt = nil
         overlayState.isCommandMode = false
