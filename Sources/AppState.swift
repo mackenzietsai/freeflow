@@ -26,6 +26,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case insights
     case prompts
     case runLog
+    case about
     case debug
 
     var id: String { rawValue }
@@ -43,6 +44,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .insights: return "Insights"
         case .prompts: return "Prompts"
         case .runLog: return "Run Log"
+        case .about: return "About"
         case .debug: return "Debug"
         }
     }
@@ -54,6 +56,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .insights: return "chart.bar.xaxis"
         case .prompts: return "text.bubble"
         case .runLog: return "clock.arrow.circlepath"
+        case .about: return "info.circle"
         case .debug: return "wrench.and.screwdriver"
         }
     }
@@ -874,6 +877,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         refreshAvailableMicrophones()
         installAudioDeviceObservers()
+        startRemoteHistorySyncTimer()
 
         if shortcuts.didUpdateHoldStoredValue {
             persistShortcut(shortcuts.hold, key: holdShortcutStorageKey)
@@ -3161,9 +3165,115 @@ final class AppState: ObservableObject, @unchecked Sendable {
             for audioFileName in removedAudioFileNames {
                 Self.deleteAudioFile(audioFileName)
             }
-            pipelineHistory = pipelineHistoryStore.loadAllHistory()
+            pipelineHistory.insert(newEntry, at: 0)
+            if pipelineHistory.count > maxPipelineHistoryCount {
+                pipelineHistory = Array(pipelineHistory.prefix(maxPipelineHistoryCount))
+            }
         } catch {
             errorMessage = "Unable to save run history entry: \(error.localizedDescription)"
+        }
+    }
+
+    private func startRemoteHistorySyncTimer() {
+        importRemoteHistoryIfNeeded()
+        remoteHistoryTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.importRemoteHistoryIfNeeded()
+            }
+        }
+    }
+
+    private var remoteHistoryTimer: Timer?
+    private var isImportingRemoteHistory = false
+
+    private func importRemoteHistoryIfNeeded() {
+        guard !isImportingRemoteHistory else { return }
+        guard let url = URL(string: "http://127.0.0.1:18081/v1/freeflow/remote-history") else { return }
+        isImportingRemoteHistory = true
+
+        Task {
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.isImportingRemoteHistory = false
+                }
+            }
+            do {
+                var req = URLRequest(url: url, timeoutInterval: 2.5)
+                req.httpMethod = "GET"
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return }
+                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let entries = json["entries"] as? [[String: Any]], !entries.isEmpty else {
+                    return
+                }
+
+                let ackIds: [String] = await MainActor.run {
+                    let existingIds = Set(self.pipelineHistory.map { $0.id.uuidString.lowercased() })
+                    var imported: [String] = []
+                    for entry in entries {
+                        guard let idStr = entry["id"] as? String,
+                              let uuid = UUID(uuidString: idStr) else { continue }
+                        if existingIds.contains(uuid.uuidString.lowercased()) {
+                            imported.append(idStr)
+                            continue
+                        }
+                        let raw = (entry["raw_transcript"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let post = (entry["post_processed_transcript"] as? String ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !raw.isEmpty else {
+                            imported.append(idStr)
+                            continue
+                        }
+                        let ts = (entry["timestamp"] as? Double) ?? Date().timeIntervalSince1970
+                        let appName = (entry["app_name"] as? String) ?? "macksurface-linux"
+                        let winTitle = (entry["window_title"] as? String) ?? ""
+                        let status = (entry["status"] as? String) ?? "Remote Linux client"
+
+                        let item = PipelineHistoryItem(
+                            intent: .dictation,
+                            id: uuid,
+                            timestamp: Date(timeIntervalSince1970: ts),
+                            rawTranscript: raw,
+                            postProcessedTranscript: post.isEmpty ? raw : post,
+                            postProcessingPrompt: nil,
+                            contextSummary: "Remote dictation from \(appName)",
+                            contextScreenshotDataURL: nil,
+                            contextScreenshotStatus: "remote",
+                            postProcessingStatus: status,
+                            debugStatus: "Synced from \(appName)",
+                            customVocabulary: self.customVocabulary,
+                            audioFileName: nil,
+                            contextAppName: appName,
+                            contextBundleIdentifier: nil,
+                            contextWindowTitle: winTitle.isEmpty ? nil : winTitle
+                        )
+                        do {
+                            let removed = try self.pipelineHistoryStore.append(item, maxCount: self.maxPipelineHistoryCount)
+                            for f in removed {
+                                Self.deleteAudioFile(f)
+                            }
+                            self.pipelineHistory.insert(item, at: 0)
+                            if self.pipelineHistory.count > self.maxPipelineHistoryCount {
+                                self.pipelineHistory = Array(self.pipelineHistory.prefix(self.maxPipelineHistoryCount))
+                            }
+                            imported.append(idStr)
+                        } catch {
+                            print("Failed to import remote history entry \(idStr): \(error)")
+                        }
+                    }
+                    return imported
+                }
+
+                if !ackIds.isEmpty,
+                   let ackUrl = URL(string: "http://127.0.0.1:18081/v1/freeflow/remote-history/ack") {
+                    var ackReq = URLRequest(url: ackUrl, timeoutInterval: 2.5)
+                    ackReq.httpMethod = "POST"
+                    ackReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    ackReq.httpBody = try? JSONSerialization.data(withJSONObject: ["ids": ackIds])
+                    _ = try? await URLSession.shared.data(for: ackReq)
+                }
+            } catch {
+                // Router may be restarting; retry on next tick.
+            }
         }
     }
 

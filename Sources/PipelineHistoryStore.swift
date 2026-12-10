@@ -65,10 +65,23 @@ final class PipelineHistoryStore {
         guard isStoreLoaded else { return [] }
         var result: [PipelineHistoryItem] = []
         container.viewContext.performAndWait {
-            let request = pipelineHistoryRequest()
-            request.sortDescriptors = [NSSortDescriptor(key: "timestamp", ascending: false)]
-            guard let entities = try? container.viewContext.fetch(request) else { return }
-            result = entities.compactMap(Self.makeHistoryItem(from:))
+            let chunkSize = 200
+            var offset = 0
+            while true {
+                let request = pipelineHistoryRequest()
+                request.sortDescriptors = [NSSortDescriptor(key: "timestamp", ascending: false)]
+                request.fetchLimit = chunkSize
+                request.fetchOffset = offset
+                request.returnsObjectsAsFaults = false
+                guard let batch = try? container.viewContext.fetch(request), !batch.isEmpty else {
+                    break
+                }
+                result.append(contentsOf: batch.compactMap(Self.makeHistoryItem(from:)))
+                if batch.count < chunkSize {
+                    break
+                }
+                offset += batch.count
+            }
         }
         return result
     }
@@ -270,7 +283,7 @@ final class PipelineHistoryStore {
             intent: PipelineHistoryItemIntent(rawValue: entity.intent ?? "") ?? .dictation,
             selectedText: entity.selectedText,
             capturedSelection: entity.capturedSelection,
-            id: entity.id,
+            id: entity.id ?? UUID(),
             timestamp: entity.timestamp ?? Date(),
             rawTranscript: entity.rawTranscript ?? "",
             postProcessedTranscript: entity.postProcessedTranscript ?? "",
@@ -343,7 +356,7 @@ final class PipelineHistoryStore {
 
 @objc(PipelineHistoryEntry)
 final class PipelineHistoryEntry: NSManagedObject {
-    @NSManaged var id: UUID
+    @NSManaged var id: UUID?
     @NSManaged var intent: String?
     @NSManaged var selectedText: String?
     @NSManaged var capturedSelection: String?

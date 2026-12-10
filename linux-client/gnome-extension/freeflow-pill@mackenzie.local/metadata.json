@@ -1,0 +1,7 @@
+{
+  "uuid": "freeflow-pill@mackenzie.local",
+  "name": "FreeFlow Floating Pill",
+  "description": "macOS-style bottom floating dictation pill for FreeFlow",
+  "version": 1,
+  "shell-version": ["50"]
+}
